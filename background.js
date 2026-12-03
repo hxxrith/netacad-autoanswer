@@ -1,65 +1,39 @@
-chrome.commands.onCommand.addListener((command) => {
-  if (command === "process-page-command") {
-    console.log("Command received: process-page-command");
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs.length > 0 && tabs[0].id) {
-        const tabId = tabs[0].id;
-        chrome.storage.sync.get(["showAnswers"], (result) => {
-          let showAnswers = true;
-          if (typeof result.showAnswers === "boolean") {
-            showAnswers = result.showAnswers;
-          }
-
-          chrome.tabs.sendMessage(
-            tabId,
-            { action: "processPage", showAnswers: showAnswers },
-            (response) => {
-              if (chrome.runtime.lastError) {
-                console.error(
-                  "Background Error: Could not send message to tab.",
-                  chrome.runtime.lastError.message,
-                );
-              } else {
-                console.log(
-                  "Background: Message sent to tab, response:",
-                  response,
-                );
-              }
-            },
-          );
-        });
-      } else {
-        console.warn("Background: No active tab found.");
-      }
+function sendToActiveTab(payload) {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (!tabs.length || !tabs[0].id) return;
+    chrome.tabs.sendMessage(tabs[0].id, payload, () => {
+      void chrome.runtime.lastError;
     });
-  }
+  });
+}
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== "process-page-command") return;
+  chrome.storage.sync.get(["showAnswers"], (result) => {
+    sendToActiveTab({
+      action: "processPage",
+      showAnswers: typeof result.showAnswers === "boolean" ? result.showAnswers : true,
+    });
+  });
 });
 
-// Floating-button broadcast: top-frame content script asks background to fan
-// the processPage message out to every frame in the same tab (since app-root
-// lives in an iframe, not the top frame).
+// Top-frame button asks us to fan out to every frame (NetAcad app lives in an iframe).
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request && request.action === "broadcastProcessPage") {
     const tabId = sender.tab && sender.tab.id;
-    if (!tabId) {
-      sendResponse({ success: false, error: "no tab id" });
-      return false;
-    }
+    if (!tabId) { sendResponse({ success: false, error: "no tab id" }); return false; }
     chrome.storage.sync.get(["showAnswers"], (result) => {
-      const showAnswers =
-        typeof result.showAnswers === "boolean" ? result.showAnswers : true;
       chrome.tabs.sendMessage(
         tabId,
-        { action: "processPage", showAnswers },
-        () => {
-          // Suppress lastError for frames without listeners.
-          void chrome.runtime.lastError;
+        {
+          action: "processPage",
+          showAnswers: typeof result.showAnswers === "boolean" ? result.showAnswers : true,
         },
+        () => { void chrome.runtime.lastError; },
       );
       sendResponse({ success: true });
     });
-    return true; // async response
+    return true;
   }
   return false;
 });
-

@@ -1,9 +1,14 @@
-console.log("NetAcad Scraper content script loaded and ready.");
+// Content script. Runs on all pages (manifest <all_urls>) but only activates
+// where the user's platform config points.
 
-const FLOATING_BTN_ID = "netacad-ai-floating-process-btn";
+const FLOATING_BTN_ID = "ss-floating-process-btn";
+
+function ssTopFrame() {
+  return window.top === window;
+}
 
 function injectFloatingButton() {
-  if (window.top !== window) return; // top frame only
+  if (!ssTopFrame()) return;
   if (document.getElementById(FLOATING_BTN_ID)) return;
   if (!document.body) {
     document.addEventListener("DOMContentLoaded", injectFloatingButton, { once: true });
@@ -14,348 +19,170 @@ function injectFloatingButton() {
   btn.id = FLOATING_BTN_ID;
   btn.type = "button";
   btn.textContent = "AI";
-  btn.title = "Process Questions on this Page (drag to move)";
+  btn.title = "Answer everything on this screen (drag to move)";
   Object.assign(btn.style, {
-    position: "fixed",
-    left: "10px",
-    top: "50%",
-    zIndex: "2147483647",
-    width: "36px",
-    height: "36px",
-    padding: "0",
-    fontSize: "12px",
-    fontWeight: "600",
-    color: "#fff",
-    backgroundColor: "#007bff",
-    border: "none",
-    borderRadius: "50%",
-    boxShadow: "0 2px 6px rgba(0,0,0,0.25)",
-    cursor: "grab",
-    fontFamily: "Arial, sans-serif",
-    transition: "background-color 0.15s, box-shadow 0.15s",
-    lineHeight: "36px",
-    textAlign: "center",
-    userSelect: "none",
-    touchAction: "none",
+    position: "fixed", left: "10px", top: "50%", zIndex: "2147483647",
+    width: "38px", height: "38px", padding: "0", fontSize: "12px",
+    fontWeight: "700", color: "#fff", backgroundColor: "#007bff",
+    border: "none", borderRadius: "50%", boxShadow: "0 2px 8px rgba(0,0,0,.3)",
+    cursor: "grab", fontFamily: "Arial, sans-serif", lineHeight: "38px",
+    textAlign: "center", userSelect: "none", touchAction: "none",
   });
   btn.addEventListener("mouseover", () => (btn.style.backgroundColor = "#0056b3"));
   btn.addEventListener("mouseout", () => (btn.style.backgroundColor = "#007bff"));
 
-  // --- Drag state ---
-  const DRAG_THRESHOLD_PX = 4;
-  let dragState = null; // { startX, startY, offsetX, offsetY, moved }
-  let suppressNextClick = false;
+  let drag = null;
+  let suppressClick = false;
+  const clamp = (x, y) => [
+    Math.max(0, Math.min(x, window.innerWidth - btn.offsetWidth)),
+    Math.max(0, Math.min(y, window.innerHeight - btn.offsetHeight)),
+  ];
+  const place = (x, y) => {
+    const [cx, cy] = clamp(x, y);
+    btn.style.left = cx + "px"; btn.style.top = cy + "px";
+    btn.style.right = "auto"; btn.style.bottom = "auto";
+  };
 
-  function clampToViewport(x, y) {
-    const w = btn.offsetWidth;
-    const h = btn.offsetHeight;
-    const maxX = Math.max(0, window.innerWidth - w);
-    const maxY = Math.max(0, window.innerHeight - h);
-    return [Math.min(Math.max(0, x), maxX), Math.min(Math.max(0, y), maxY)];
-  }
-
-  function applyPosition(x, y) {
-    const [cx, cy] = clampToViewport(x, y);
-    btn.style.left = cx + "px";
-    btn.style.top = cy + "px";
-    btn.style.right = "auto";
-    btn.style.bottom = "auto";
-  }
-
-  // Restore saved position
   chrome.storage.sync.get(["floatingBtnPos"], (res) => {
     const p = res.floatingBtnPos;
-    if (p && typeof p.x === "number" && typeof p.y === "number") {
-      applyPosition(p.x, p.y);
-    } else {
-      // First load: use computed center-left default
-      applyPosition(10, Math.round(window.innerHeight / 2 - 18));
-    }
+    if (p && typeof p.x === "number" && typeof p.y === "number") place(p.x, p.y);
+    else place(10, Math.round(window.innerHeight / 2 - 19));
   });
 
-  function onPointerDown(e) {
+  btn.addEventListener("pointerdown", (e) => {
     if (e.button !== undefined && e.button !== 0) return;
+    const r = btn.getBoundingClientRect();
+    drag = { sx: e.clientX, sy: e.clientY, ox: e.clientX - r.left, oy: e.clientY - r.top, moved: false };
     btn.setPointerCapture && e.pointerId != null && btn.setPointerCapture(e.pointerId);
-    const rect = btn.getBoundingClientRect();
-    dragState = {
-      startX: e.clientX,
-      startY: e.clientY,
-      offsetX: e.clientX - rect.left,
-      offsetY: e.clientY - rect.top,
-      moved: false,
-    };
     btn.style.cursor = "grabbing";
-    btn.style.transition = "background-color 0.15s";
-  }
-
-  function onPointerMove(e) {
-    if (!dragState) return;
-    const dx = e.clientX - dragState.startX;
-    const dy = e.clientY - dragState.startY;
-    if (!dragState.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
-    dragState.moved = true;
-    applyPosition(e.clientX - dragState.offsetX, e.clientY - dragState.offsetY);
+  });
+  window.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) return;
+    drag.moved = true;
+    place(e.clientX - drag.ox, e.clientY - drag.oy);
     e.preventDefault();
-  }
-
-  function onPointerUp(e) {
-    if (!dragState) return;
+  });
+  window.addEventListener("pointerup", () => {
+    if (!drag) return;
     btn.style.cursor = "grab";
-    if (dragState.moved) {
-      suppressNextClick = true;
-      const rect = btn.getBoundingClientRect();
-      chrome.storage.sync.set({
-        floatingBtnPos: { x: rect.left, y: rect.top },
-      });
+    if (drag.moved) {
+      suppressClick = true;
+      const r = btn.getBoundingClientRect();
+      chrome.storage.sync.set({ floatingBtnPos: { x: r.left, y: r.top } });
     }
-    dragState = null;
-  }
-
-  btn.addEventListener("pointerdown", onPointerDown);
-  window.addEventListener("pointermove", onPointerMove);
-  window.addEventListener("pointerup", onPointerUp);
-  window.addEventListener("pointercancel", onPointerUp);
-
-  // Re-clamp on resize
+    drag = null;
+  });
   window.addEventListener("resize", () => {
-    const rect = btn.getBoundingClientRect();
-    applyPosition(rect.left, rect.top);
+    const r = btn.getBoundingClientRect();
+    place(r.left, r.top);
   });
 
   btn.addEventListener("click", async (ev) => {
-    if (suppressNextClick) {
-      suppressNextClick = false;
-      ev.preventDefault();
-      ev.stopPropagation();
-      return;
-    }
+    if (suppressClick) { suppressClick = false; ev.preventDefault(); return; }
     const original = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "...";
+    btn.disabled = true; btn.textContent = "…";
     try {
       const stored = await chrome.storage.sync.get(["geminiApiKey"]);
-      const key = stored.geminiApiKey;
-      if (!key) {
-        btn.textContent = "!";
-        btn.title = "Set API Key in popup";
-        setTimeout(() => {
-          btn.textContent = original;
-          btn.title = "Process Questions on this Page";
-        }, 2500);
+      if (!stored.geminiApiKey) {
+        btn.textContent = "!"; btn.title = "Set API Key in popup";
+        setTimeout(() => { btn.textContent = original; btn.title = "Answer everything on this screen"; }, 2500);
         return;
       }
-
-      // Top frame may not contain app-root (it's in iframe). Try local first, then broadcast.
-      if (typeof window.scrapeData === "function" && document.querySelector("app-root")) {
+      const meta = await ssScrapeMeta();
+      const canLocal = meta.platformId === "netacad"
+        ? !!document.querySelector("app-root")
+        : meta.platformId === "custom" || meta.platformId === "wayground" || meta.platformId === "googleform";
+      if (canLocal && typeof window.scrapeData === "function") {
         await window.scrapeData();
       } else {
-        // Forward to all frames via runtime message — content scripts in iframes will handle it
         chrome.runtime.sendMessage({ action: "broadcastProcessPage" }, () => {
-          if (chrome.runtime.lastError) {
-            console.debug("NetAcad Scraper: broadcast send error", chrome.runtime.lastError.message);
-          }
+          void chrome.runtime.lastError;
         });
       }
       btn.textContent = "✓";
     } catch (e) {
-      console.error("NetAcad Scraper: floating button error", e);
+      console.error("Screen answerer: button error", e);
       btn.textContent = "✗";
     } finally {
-      setTimeout(() => {
-        btn.textContent = original;
-        btn.disabled = false;
-      }, 1500);
+      setTimeout(() => { btn.textContent = original; btn.disabled = false; }, 1400);
     }
   });
 
   document.body.appendChild(btn);
-  console.debug("NetAcad Scraper: floating button injected.");
 }
 
-let debounceTimeout;
-function debouncedScrape() {
-  clearTimeout(debounceTimeout);
-  debounceTimeout = setTimeout(() => {
-    chrome.storage.sync.get(["processOnSwitch"], (result) => {
-      if (result.processOnSwitch === false) {
-        console.debug(
-          "NetAcad Scraper: Page switch detected but 'Process on Page Switch' is disabled.",
-        );
-        return;
-      }
+async function ssShouldAutoRun() {
+  const stored = await chrome.storage.sync.get([
+    "geminiApiKey", "showAnswers", "processOnSwitch", "platformMode", "platformOverride",
+  ]);
+  if (!stored.geminiApiKey) return { run: false, reason: "no api key" };
+  if (stored.showAnswers === false) return { run: false, reason: "answers hidden" };
+  const detected = ssPlatformForHost(location.hostname);
+  const effective = stored.platformMode === "auto"
+    ? detected
+    : (stored.platformOverride && SS_PLATFORMS[stored.platformOverride] ? stored.platformOverride : detected);
+  // Auto-run on all configured platforms; manual trigger always available.
+  return { run: true, platformId: effective };
+}
 
-      if (typeof window.scrapeData === "function") {
-        console.debug(
-          "NetAcad Scraper: Mutation detected, re-initiating scrape...",
-        );
-        window.scrapeData();
-      } else {
-        console.error(
-          "NetAcad Scraper: window.scrapeData not found for debounced call.",
-        );
-      }
-    });
+let debounceTimer = null;
+function debouncedScrape() {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(async () => {
+    const state = await ssShouldAutoRun();
+    if (!state.run) return;
+    if (typeof window.scrapeData === "function") await window.scrapeData();
   }, 1200);
 }
 
 function initMutationObserver() {
-  console.debug("NetAcad Scraper: Attempting to initialize MutationObserver.");
+  if (window.ssObserverInstalled) return;
+  window.ssObserverInstalled = true;
+  const targets = [document.body];
   const appRoot = document.querySelector("app-root");
   if (appRoot && appRoot.shadowRoot) {
     const pageView = appRoot.shadowRoot.querySelector("page-view");
-    if (pageView && pageView.shadowRoot) {
-      const targetNode = pageView.shadowRoot;
-      const observerConfig = { childList: true, subtree: true };
-
-      const observer = new MutationObserver((mutationsList, observer) => {
-        console.debug(
-          "NetAcad Scraper: MutationObserver detected DOM change in page-view's shadowRoot.",
-        );
-        debouncedScrape();
-      });
-
-      observer.observe(targetNode, observerConfig);
-      console.debug(
-        "NetAcad Scraper: MutationObserver initialized and observing page-view's shadowRoot.",
-      );
-    } else {
-      console.warn(
-        "NetAcad Scraper: MutationObserver setup failed - page-view or its shadowRoot not found. Observer will not be active.",
-      );
+    if (pageView && pageView.shadowRoot) targets.push(pageView.shadowRoot);
+  }
+  for (const t of targets) {
+    if (!t) continue;
+    try {
+      new MutationObserver(() => debouncedScrape()).observe(t, { childList: true, subtree: true });
+    } catch (e) {
+      console.debug("Screen answerer: observer skipped", e);
     }
-  } else {
-    console.warn(
-      "NetAcad Scraper: MutationObserver setup failed - app-root or its shadowRoot not found. Observer will not be active.",
-    );
   }
 }
 
-if (typeof window.scrapeData !== "function") {
-  if (typeof scrapeData === "function") {
-    window.scrapeData = scrapeData;
-  } else {
-    console.error(
-      "scrapeData function not found in global scope. scraper.js might not have loaded correctly or before this script.",
-    );
-  }
-}
-
-const autoRunScraper = async () => {
-  if (!document.querySelector("app-root")) {
-    const frameContext = window.top === window ? "main page" : "an iframe";
-    console.debug(
-      `NetAcad Scraper: autoRunScraper - app-root not found in this frame context (${frameContext}). Auto-run aborted.`,
-    );
-    return;
-  }
-
+async function autoRun() {
+  const state = await ssShouldAutoRun();
+  console.debug(`Screen answerer active on ${location.hostname} platform=${state.platformId || "n/a"} run=${state.run}`);
+  if (!state.run) return;
   if (document.readyState !== "complete") {
-    await new Promise((resolve) =>
-      window.addEventListener("load", resolve, { once: true }),
-    );
+    await new Promise((r) => window.addEventListener("load", r, { once: true }));
   }
+  await new Promise((r) => setTimeout(r, 400));
+  if (typeof window.scrapeData === "function") await window.scrapeData();
+  initMutationObserver();
+}
 
-  await new Promise((resolve) => setTimeout(resolve, 500));
-
-  const storedData = await chrome.storage.sync.get([
-    "geminiApiKey",
-    "showAnswers",
-  ]);
-  if (
-    storedData.geminiApiKey &&
-    (typeof storedData.showAnswers === "undefined" ||
-      storedData.showAnswers === true)
-  ) {
-    console.debug(
-      "NetAcad Scraper: API key found and showAnswers enabled. Attempting initial scrape and setting up observer.",
-    );
-    if (typeof window.scrapeData === "function") {
-      await window.scrapeData(); // Perform initial scrape
-      initMutationObserver(); // Setup observer after initial scrape attempt
-    } else {
-      console.error(
-        "NetAcad Scraper: Critical - window.scrapeData not defined for auto-run and observer setup.",
-      );
-    }
-  } else if (storedData.geminiApiKey && storedData.showAnswers === false) {
-    console.debug(
-      "NetAcad Scraper: showAnswers is disabled. Skipping initial scrape and observer.",
-    );
-  } else {
-    console.debug(
-      "NetAcad Scraper: Page loaded. No API key. Observer not set. Use popup to set key and process.",
-    );
-  }
-};
-
-autoRunScraper();
+autoRun();
 injectFloatingButton();
 
-// Listener for messages from the popup
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "processPage") {
-    console.debug(
-      "NetAcad Scraper (content.js): Received processPage message from popup.",
-    );
-    // Check if this frame contains the app-root element
-    if (document.querySelector("app-root")) {
-      if (
-        request.hasOwnProperty("showAnswers") &&
-        request.showAnswers === false
-      ) {
-        console.debug(
-          "NetAcad Scraper (content.js): showAnswers is false, not scraping.",
-        );
-        sendResponse({
-          success: true,
-          result: false,
-          message: "AI answers are hidden by user setting.",
-        });
-        return false;
-      }
-      console.debug(
-        "NetAcad Scraper (content.js): app-root found in this frame. Calling window.scrapeData().",
-      );
-      if (typeof window.scrapeData === "function") {
-        window
-          .scrapeData()
-          .then((result) => {
-            console.debug(
-              `NetAcad Scraper (content.js): scrapeData completed in this frame with result: ${result}`,
-            );
-            sendResponse({ success: true, result: result });
-          })
-          .catch((error) => {
-            console.error(
-              "NetAcad Scraper (content.js): Error calling scrapeData from message listener:",
-              error,
-            );
-            sendResponse({ success: false, error: error.toString() });
-          });
-        return true; // Indicates that sendResponse will be called asynchronously
-      } else {
-        console.error(
-          "NetAcad Scraper (content.js): window.scrapeData not found in this frame for processPage message.",
-        );
-        sendResponse({
-          success: false,
-          error: "scrapeData_not_found_in_frame",
-        });
-      }
-    } else {
-      console.debug(
-        "NetAcad Scraper (content.js): app-root NOT found in this frame. Ignoring processPage message.",
-      );
+    if (request.showAnswers === false) {
+      sendResponse({ success: true, result: false, message: "AI answers hidden by setting." });
       return false;
     }
+    if (typeof window.scrapeData === "function") {
+      window.scrapeData()
+        .then((result) => sendResponse({ success: true, result }))
+        .catch((error) => sendResponse({ success: false, error: String(error) }));
+      return true;
+    }
+    sendResponse({ success: false, error: "scrapeData_unavailable" });
   }
   return false;
 });
-
-// Periodic check to see if the content script is still active. Can be removed.
-setInterval(() => {
-  console.debug(
-    "NetAcad Scraper content script is active - periodic check @ " +
-      new Date().toLocaleTimeString(),
-  );
-}, 30000);

@@ -1,187 +1,197 @@
-// Constants for retry mechanism
+// Top-level orchestrator. Routes extraction and answer display by platform.
+// NetAcad keeps its original deep-shadow-DOM path; other platforms and custom
+// mode use the generic visible-screen extractor.
+
 const MAX_SCRAPE_ATTEMPTS = 10;
 const SCRAPE_RETRY_DELAY_MS = 1500;
+let ssScrapeInFlight = false;
 
-async function scrapeData(currentAttempt = 1) {
-  console.debug(
-    `NetAcad Scraper (scraper.js): scrapeData attempt #${currentAttempt} of ${MAX_SCRAPE_ATTEMPTS}`
-  );
+function ssRemoveInlineUIs() {
+  document
+    .querySelectorAll(".ss-answer-host[id^='netacad-ai-q-'], .ss-answer-host[id^='ss-ai-q-']")
+    .forEach((el) => el.remove());
+  for (const el of ssDeepQueryAll(document, "*")) {
+    if (!el.shadowRoot) continue;
+    el.shadowRoot
+      .querySelectorAll(".ss-answer-host[id^='netacad-ai-q-'], .ss-answer-host[id^='ss-ai-q-']")
+      .forEach((x) => x.remove());
+  }
+}
 
-  const storedData = await chrome.storage.sync.get(["geminiApiKey"]);
-  const apiKey = storedData.geminiApiKey;
+async function ssGetMeta() {
+  const platformId = await ssGetEffectivePlatform();
+  const placement = await ssGetPlacement(platformId);
+  return {
+    platformId,
+    platformLabel: SS_PLATFORMS[platformId]?.label || platformId,
+    ...placement,
+  };
+}
 
-  let mcqViewElements = [];
-  let earlyExitReason = "";
-
+function ssNetacadFindMcqViews() {
+  const views = [];
   try {
     const appRoot = document.querySelector("app-root");
-    if (appRoot && appRoot.shadowRoot) {
-      const pageView = appRoot.shadowRoot.querySelector("page-view");
-      if (pageView && pageView.shadowRoot) {
-        const articleViews = pageView.shadowRoot.querySelectorAll("article-view");
-        if (articleViews && articleViews.length > 0) {
-          articleViews.forEach((articleView, i) => {
-            if (articleView.shadowRoot) {
-              const blockViews = articleView.shadowRoot.querySelectorAll("block-view");
-              blockViews.forEach((blockView, j) => {
-                if (blockView.shadowRoot) {
-                  const mcqView = blockView.shadowRoot.querySelector("mcq-view");
-                  if (mcqView) mcqViewElements.push(mcqView);
-                  const omv = blockView.shadowRoot.querySelector("object-matching-view");
-                  if (omv) mcqViewElements.push(omv);
-                }
-              });
-            }
-          });
-          if (mcqViewElements.length === 0) earlyExitReason = "Found article-view(s) but no mcq-view or object-matching-view elements.";
-        } else earlyExitReason = "page-view found, but no article-view elements.";
-      } else earlyExitReason = appRoot.shadowRoot.querySelector("page-view") ? "page-view found, but no shadowRoot." : "page-view not found in app-root.";
-    } else earlyExitReason = document.querySelector("app-root") ? "app-root found, but no shadowRoot." : "app-root not found.";
-  } catch (e) {
-    earlyExitReason = "Exception during shadow DOM traversal.";
-    console.error(`NetAcad Scraper (scraper.js): ${earlyExitReason}`, e);
-  }
-
-  if (currentAttempt === 1) {
-    document.querySelectorAll(".netacad-ai-assistant-ui[id^='netacad-ai-q-']").forEach((el) => el.remove());
-    mcqViewElements.forEach((mcqView) => {
-      if (mcqView && mcqView.shadowRoot) {
-        mcqView.shadowRoot.querySelectorAll(".netacad-ai-assistant-ui[id^='netacad-ai-q-']").forEach((el) => el.remove());
-      }
+    if (!appRoot || !appRoot.shadowRoot) return views;
+    const pageView = appRoot.shadowRoot.querySelector("page-view");
+    if (!pageView || !pageView.shadowRoot) return views;
+    pageView.shadowRoot.querySelectorAll("article-view").forEach((article) => {
+      if (!article.shadowRoot) return;
+      article.shadowRoot.querySelectorAll("block-view").forEach((block) => {
+        if (!block.shadowRoot) return;
+        const mcq = block.shadowRoot.querySelector("mcq-view");
+        if (mcq) views.push(mcq);
+        const omv = block.shadowRoot.querySelector("object-matching-view");
+        if (omv) views.push(omv);
+      });
     });
+  } catch (e) {
+    console.error("Scraper: shadow DOM traversal error", e);
   }
+  return views;
+}
 
-  if (mcqViewElements.length === 0) {
-    let logMessage = `NetAcad Scraper (scraper.js): Attempt #${currentAttempt}: No mcq-view elements found.`;
-    if (earlyExitReason) logMessage += ` Reason: ${earlyExitReason}`;
-    else if (currentAttempt === 1) logMessage += ` Shadow DOM traversal completed, but no mcq-view tags were identified.`;
-    console.debug(logMessage);
-
-    if (currentAttempt < MAX_SCRAPE_ATTEMPTS) {
-      console.debug(`NetAcad Scraper (scraper.js): Will retry in ${SCRAPE_RETRY_DELAY_MS / 1000}s...`);
-      setTimeout(() => { window.scrapeData && window.scrapeData(currentAttempt + 1); }, SCRAPE_RETRY_DELAY_MS);
-      return false;
-    }
-    console.warn(`NetAcad Scraper (scraper.js): Max retry attempts reached. Failed to find mcq-view elements.`);
+async function scrapeData(currentAttempt = 1) {
+  if (ssScrapeInFlight) {
+    console.debug("Scraper: scrape already in flight, skipping.");
     return false;
   }
+  ssScrapeInFlight = true;
+  try {
+    const meta = await ssGetMeta();
+    const stored = await chrome.storage.sync.get(["geminiApiKey"]);
+    const apiKey = stored.geminiApiKey;
+    console.debug(`Scraper: platform=${meta.platformId} placement=${meta.placement} attempt=${currentAttempt}`);
 
-  console.debug(
-    `NetAcad Scraper (scraper.js): Found ${mcqViewElements.length} mcq-view element(s). Attempting to process...`
-  );
-
-  if (!apiKey) {
-    console.warn("NetAcad Scraper (scraper.js): Gemini API Key not found. Displaying message in UI.");
-    for (const [index, mcqViewElement] of mcqViewElements.entries()) {
-      // The third argument to processSingleQuestion is apiKey, the fourth is preFetchedAiAnswer
-      await processSingleQuestion(mcqViewElement, index, null, "Error: Gemini API Key not set in popup.");
+    if (currentAttempt === 1) {
+      ssRemoveInlineUIs();
+      if (meta.placement === "edge") ssClearDock();
     }
-    return true; // Processed (by showing error)
-  }
 
-  const allQuestionsData = [];
-  for (const [index, mcqViewElement] of mcqViewElements.entries()) {
-    const isMatching = mcqViewElement.tagName && mcqViewElement.tagName.toLowerCase() === "object-matching-view";
-
-    if (isMatching) {
-      if (typeof extractMatchingQuestion !== "function") {
-        console.error("NetAcad Scraper: extractMatchingQuestion missing!");
-        await processSingleQuestion(mcqViewElement, index, apiKey, "Error: Core UI function (matching extract) missing.");
-        continue;
+    // ---- NetAcad native path ----
+    if (meta.platformId === "netacad") {
+      const views = ssNetacadFindMcqViews();
+      if (!views.length && currentAttempt < MAX_SCRAPE_ATTEMPTS) {
+        ssScrapeInFlight = false;
+        setTimeout(() => window.scrapeData && window.scrapeData(currentAttempt + 1), SCRAPE_RETRY_DELAY_MS);
+        return false;
       }
-      const m = extractMatchingQuestion(mcqViewElement, index);
-      if (m.questionText && !m.questionText.startsWith("Error") && m.categories.length > 0 && m.options.length > 0) {
-        const formattedQuestion = `MATCHING QUESTION. ${m.questionText}\nCategories: ${m.categories
-          .map((c) => `${c.letter}=${c.text}`)
-          .join(" | ")}\nOptions: ${m.options.map((o, i) => `${i + 1}=${o.text}`).join(" | ")}\nReturn answer as 'A: <option text> /// B: <option text> /// ...' in category order, using the EXACT option texts.`;
-        const answerTexts = [
-          ...m.categories.map((c) => `[CATEGORY ${c.letter}] ${c.text}`),
-          ...m.options.map((o, i) => `[OPTION ${i + 1}] ${o.text}`),
-        ];
-        allQuestionsData.push({
-          question: formattedQuestion,
-          answers: answerTexts,
-          mcqViewElement: mcqViewElement,
-          originalIndex: index,
-          questionTextElement: m.questionTextElement,
-        });
-      } else {
-        console.warn(`NetAcad Scraper: Failed to extract matching Q ${index + 1}.`);
-        await processSingleQuestion(mcqViewElement, index, apiKey, m.questionText);
+      if (!views.length) return false;
+
+      const data = [];
+      for (const [i, view] of views.entries()) {
+        const isMatching = view.tagName && view.tagName.toLowerCase() === "object-matching-view";
+        if (isMatching) {
+          const m = extractMatchingQuestion(view, i);
+          if (m.questionText && !m.questionText.startsWith("Error") && m.categories.length && m.options.length) {
+            const q = `MATCHING QUESTION. ${m.questionText}\nCategories: ${m.categories.map((c) => `${c.letter}=${c.text}`).join(" | ")}\nOptions: ${m.options.map((o, i) => `${i + 1}=${o.text}`).join(" | ")}`;
+            data.push({
+              question: q,
+              answers: [...m.categories.map((c) => `[CATEGORY ${c.letter}] ${c.text}`), ...m.options.map((o, i) => `[OPTION ${i + 1}] ${o.text}`)],
+              view, index: i, questionTextElement: m.questionTextElement,
+            });
+          } else {
+            await processSingleQuestion(view, i, apiKey, m.questionText, meta);
+          }
+          continue;
+        }
+        const ex = extractQuestionAndAnswers(view, i);
+        const answers = processAnswerElements(ex.answerElements, i);
+        if (ex.questionText && !ex.questionText.startsWith("Error") && answers.length) {
+          data.push({ question: ex.questionText, answers, view, index: i, questionTextElement: ex.questionTextElement });
+        } else {
+          await processSingleQuestion(view, i, apiKey, ex.questionText, meta);
+        }
       }
-      continue;
+
+      if (!data.length) return true;
+      for (const d of data) await processSingleQuestion(d.view, d.index, apiKey, "BATCH_PROCESSING_STARTED", meta);
+      const res = await getAiAnswersForBatch(data.map((d) => ({ question: d.question, answers: d.answers })), apiKey, meta);
+      const batchError = res.error || null;
+      const answers = res.answers || [];
+      for (let i = 0; i < data.length; i++) {
+        const d = data[i];
+        const answer = batchError || answers[i] || "Error: No answer in batch response.";
+        if (meta.placement === "edge") {
+          await renderEdgeAnswer(d.question, answer, i, meta);
+        } else {
+          await processSingleQuestion(d.view, d.index, apiKey, answer, meta);
+        }
+      }
+      return true;
     }
 
-    // extractQuestionAndAnswers is in ui.js and should be globally available.
-    // It returns { questionText, answerElements, questionTextElement }
-    if (typeof extractQuestionAndAnswers !== 'function') {
-        console.error("NetAcad Scraper (scraper.js): extractQuestionAndAnswers function is not available!");
-        // Fallback: process each question individually with an error message, or just skip UI update
-        await processSingleQuestion(mcqViewElement, index, apiKey, "Error: Core UI function (extract) missing.");
-        continue;
+    // ---- Wayground / Google Forms / Custom ----
+    const items = (await ssExtractForPlatform(meta.platformId)) || [];
+    if (!items.length) {
+      if (meta.placement === "edge") ssSetDockAnswers([], meta);
+      return false;
     }
-    const extractionResult = extractQuestionAndAnswers(mcqViewElement, index);
-    const answerTexts = processAnswerElements(extractionResult.answerElements, index);
 
-    if (extractionResult.questionText && !extractionResult.questionText.startsWith("Error") && answerTexts.length > 0) {
-      allQuestionsData.push({
-        question: extractionResult.questionText,
-        answers: answerTexts,
-        mcqViewElement: mcqViewElement,
-        originalIndex: index,
-        questionTextElement: extractionResult.questionTextElement // Needed for UI injection by processSingleQuestion
-      });
+    const concise = items.slice(0, 60);
+    if (meta.placement === "edge") {
+      ssSetDockAnswers(concise.map((x) => ({ question: x.question, answer: "Processing…" })), meta);
+      ssApplyDockPlacement(meta.edgeSide, meta.edgeWidth);
     } else {
-      // If extraction fails for a question, still call processSingleQuestion to render its UI with the error.
-      // The error from extractionResult.questionText or lack of answers will be handled by processSingleQuestion.
-      console.warn(`NetAcad Scraper (scraper.js): Failed to extract valid Q&A for question ${index + 1}. Will let processSingleQuestion handle UI error.`);
-      await processSingleQuestion(mcqViewElement, index, apiKey, extractionResult.questionText); // Pass the extraction error
-    }
-  }
-
-  if (allQuestionsData.length > 0) {
-    console.debug(`NetAcad Scraper (scraper.js): Extracted ${allQuestionsData.length} valid questions for batch API call.`);
-    const questionsForBatchApi = allQuestionsData.map(q => ({ question: q.question, answers: q.answers }));
-    
-    // Call processSingleQuestion for each item to set up initial UI (e.g., "Processing batch...")
-    // BEFORE making the batch API call.
-    for (const questionData of allQuestionsData) {
-        // Pass a specific message to indicate batch processing is starting
-        // processSingleQuestion will need to handle this initial state message.
-        await processSingleQuestion(questionData.mcqViewElement, questionData.originalIndex, apiKey, "BATCH_PROCESSING_STARTED");
+      for (const [i, item] of concise.entries()) {
+        await processGenericQuestion(item, i, apiKey, meta, "BATCH_PROCESSING_STARTED");
+      }
     }
 
-    const batchApiResponse = await getAiAnswersForBatch(questionsForBatchApi, apiKey);
-    let batchedAnswers = [];
-    let batchError = null;
+    const res = await getAiAnswersForBatch(
+      concise.map((x) => ({ question: x.question, answers: x.answers })),
+      apiKey,
+      meta,
+    );
+    const err = res.error;
+    const answers = res.answers || [];
 
-    if (batchApiResponse.error) {
-      console.error("NetAcad Scraper (scraper.js): Error from batch API call:", batchApiResponse.error);
-      batchError = batchApiResponse.error;
-    } else if (batchApiResponse.answers && batchApiResponse.answers.length === allQuestionsData.length) {
-      batchedAnswers = batchApiResponse.answers;
-      console.debug("NetAcad Scraper (scraper.js): Successfully received batched answers.");
+    if (meta.placement === "edge") {
+      const rendered = concise.map((x, i) => ({
+        question: x.question,
+        answer: err || answers[i] || "Error: no answer.",
+      }));
+      ssSetDockAnswers(rendered, meta);
+      ssApplyDockPlacement(meta.edgeSide, meta.edgeWidth);
+      // Keep hidden inline nodes so refresh buttons still work if user toggles placement.
+      for (const [i, item] of concise.entries()) {
+        const holder = await processGenericQuestion(item, i, apiKey, meta, answers[i] || err || "");
+        holder.uiContainer.style.display = "none";
+      }
     } else {
-      console.error("NetAcad Scraper (scraper.js): Mismatch in batched answers length or no answers received.");
-      batchError = "Error: AI response for batch was incomplete or malformed.";
-      if(batchApiResponse.answers) batchedAnswers = batchApiResponse.answers; // Use partial if available
+      for (let i = 0; i < concise.length; i++) {
+        const el = document.getElementById(`${SS_ANSWER_PREFIX}${i}`);
+        if (!el) continue;
+        const display = el.querySelector(".ai-answer-display");
+        const answer = err || answers[i] || "Error: no answer.";
+        if (/^error/i.test(answer)) display.textContent = getFriendlyGeminiErrorMessage(answer) || answer;
+        else ssApplyAnswerText(display, answer);
+      }
     }
-
-    // Now, update each UI with its specific answer or the batch error
-    for (let i = 0; i < allQuestionsData.length; i++) {
-      const questionData = allQuestionsData[i];
-      let finalAnswerToShow = batchError ? batchError : (batchedAnswers[i] || "Error: No specific answer in batch response.");
-      // Re-call processSingleQuestion or a dedicated update function. 
-      // For simplicity, re-calling processSingleQuestion with the fetched answer.
-      // It will re-extract, but then display the provided answer.
-      // A more optimized way would be to have a separate UI update function.
-      await processSingleQuestion(questionData.mcqViewElement, questionData.originalIndex, apiKey, finalAnswerToShow);
-    }
-  } else {
-    console.debug("NetAcad Scraper (scraper.js): No valid questions extracted to send for batch processing.");
-    // If there were mcqViewElements but none yielded valid Q&A, their UIs would have been handled
-    // in the extraction loop above, displaying individual extraction errors via processSingleQuestion.
+    return true;
+  } finally {
+    ssScrapeInFlight = false;
   }
+}
 
-  return true;
-} 
+async function renderEdgeAnswer(question, answer, index, meta) {
+  const dock = ssEnsureDock(meta.platformLabel);
+  const body = dock.querySelector(".ss-dock-body");
+  const card = document.createElement("div");
+  Object.assign(card.style, {
+    margin: index === 0 ? "0 0 10px" : "10px 0", padding: "9px 10px",
+    background: "#222c3c", border: "1px solid #35435a", borderRadius: "7px",
+  });
+  const q = document.createElement("div");
+  q.textContent = `${index + 1}. ${String(question).slice(0, 160)}`;
+  q.style.cssText = "color:#9fb3cf;margin-bottom:6px;font-size:12px";
+  const a = document.createElement("div");
+  a.textContent = answer;
+  a.style.cssText = "color:" + (/^error/i.test(answer) ? "#ff9b9b" : "#7ee2a8") + ";font-weight:600;white-space:pre-wrap";
+  card.appendChild(q); card.appendChild(a);
+  body.appendChild(card);
+  ssApplyDockPlacement(meta.edgeSide, meta.edgeWidth);
+}
+
+window.scrapeData = scrapeData;
+window.ssScrapeMeta = ssGetMeta;
