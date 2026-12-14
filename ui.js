@@ -578,7 +578,10 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
   if (rawAiResponse && rawAiResponse.trim() !== "" && !rawAiResponse.toLowerCase().startsWith("error:")) {
     const individualAnswers = rawAiResponse.split('\n').map(ans => ans.trim()).filter(ans => ans.length > 0);
     if (individualAnswers.length > 1) {
-      aiAnswerDisplay.innerHTML = "AI Suggestions:<br />- " + individualAnswers.join("<br />- ");
+      aiAnswerDisplay.replaceChildren("AI Suggestions:");
+      for (const ans of individualAnswers) {
+        aiAnswerDisplay.append(document.createElement("br"), `- ${ans}`);
+      }
       console.debug(`NetAcad UI: Q${index + 1} (single refresh) multiple answers:`, individualAnswers);
     } else if (individualAnswers.length === 1) {
       aiAnswerDisplay.textContent = `AI Suggestion: ${individualAnswers[0]}`;
@@ -683,7 +686,10 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
       if (preFetchedAiAnswer.includes(multiAnswerSeparator)) {
         const individualAnswers = preFetchedAiAnswer.split(multiAnswerSeparator).map(ans => ans.trim()).filter(ans => ans.length > 0);
         if (individualAnswers.length > 0) {
-          aiAnswerDisplay.innerHTML = "AI Suggestions:<br />- " + individualAnswers.join("<br />- ");
+          aiAnswerDisplay.replaceChildren("AI Suggestions:");
+          for (const ans of individualAnswers) {
+            aiAnswerDisplay.append(document.createElement("br"), `- ${ans}`);
+          }
         } else {
            aiAnswerDisplay.textContent = "AI Suggestion: Received multiple answer format but no valid content.";
         }
