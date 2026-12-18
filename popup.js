@@ -9,13 +9,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
   chrome.storage.sync.get(
     [
-      "geminiApiKey",
       "geminiModel",
       "showAnswers",
       "processOnSwitch",
     ],
-    (result) => {
-      if (result.geminiApiKey) apiKeyInput.value = result.geminiApiKey;
+    async (result) => {
+      let configured = false;
+      try { configured = (await chrome.runtime.sendMessage({ action: "providerStatus" })).configured === true; } catch {}
+      if (configured) apiKeyInput.placeholder = "Key saved on this device";
       if (result.geminiModel) {
         // Make sure stored value exists in dropdown; if not, append it.
         if (![...geminiModelSelect.options].some((o) => o.value === result.geminiModel)) {
@@ -27,7 +28,7 @@ document.addEventListener("DOMContentLoaded", () => {
         geminiModelSelect.value = result.geminiModel;
       }
 
-      statusDiv.textContent = result.geminiApiKey ? "Settings loaded." : "API Key not set.";
+      statusDiv.textContent = configured ? "Settings loaded." : "API Key not set.";
 
       if (typeof result.showAnswers === "boolean") {
         showAnswersToggle.checked = result.showAnswers;
@@ -58,17 +59,18 @@ document.addEventListener("DOMContentLoaded", () => {
     chrome.storage.sync.set({ processOnSwitch: processOnSwitchToggle.checked });
   });
 
-  saveKeyButton.addEventListener("click", () => {
+  saveKeyButton.addEventListener("click", async () => {
     const apiKey = apiKeyInput.value.trim();
     const model = geminiModelSelect.value;
-    if (!apiKey) {
-      statusDiv.textContent = "Please enter Gemini API Key.";
-      return;
-    }
-    chrome.storage.sync.set({ geminiApiKey: apiKey, geminiModel: model }, () => {
+    try {
+      const result = await chrome.runtime.sendMessage({ action: "saveProviderKey", key: apiKey, model });
+      if (!result?.saved) { statusDiv.textContent = result?.error || "Unable to save."; return; }
+      if (apiKey) {
+        apiKeyInput.value = "";
+        apiKeyInput.placeholder = "Key saved on this device";
+      }
       statusDiv.textContent = "Settings saved!";
-      setTimeout(() => (statusDiv.textContent = ""), 2000);
-    });
+    } catch { statusDiv.textContent = "Unable to save."; }
   });
 
   processPageButton.addEventListener("click", () => {

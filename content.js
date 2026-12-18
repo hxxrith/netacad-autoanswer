@@ -123,6 +123,7 @@ function injectFloatingButton() {
   });
 
   btn.addEventListener("click", async (ev) => {
+    if (!ev.isTrusted) return;
     if (suppressNextClick) {
       suppressNextClick = false;
       ev.preventDefault();
@@ -133,9 +134,7 @@ function injectFloatingButton() {
     btn.disabled = true;
     btn.textContent = "...";
     try {
-      const stored = await chrome.storage.sync.get(["geminiApiKey"]);
-      const key = stored.geminiApiKey;
-      if (!key) {
+      if (!(await hasProviderKey())) {
         btn.textContent = "!";
         btn.title = "Set API Key in popup";
         setTimeout(() => {
@@ -258,11 +257,11 @@ const autoRunScraper = async () => {
   await new Promise((resolve) => setTimeout(resolve, 500));
 
   const storedData = await chrome.storage.sync.get([
-    "geminiApiKey",
     "showAnswers",
   ]);
+  const keyConfigured = await hasProviderKey();
   if (
-    storedData.geminiApiKey &&
+    keyConfigured &&
     (typeof storedData.showAnswers === "undefined" ||
       storedData.showAnswers === true)
   ) {
@@ -277,7 +276,7 @@ const autoRunScraper = async () => {
         "NetAcad Scraper: Critical - window.scrapeData not defined for auto-run and observer setup.",
       );
     }
-  } else if (storedData.geminiApiKey && storedData.showAnswers === false) {
+  } else if (keyConfigured && storedData.showAnswers === false) {
     console.debug(
       "NetAcad Scraper: showAnswers is disabled. Skipping initial scrape and observer.",
     );
@@ -293,7 +292,7 @@ injectFloatingButton();
 
 // Listener for messages from the popup
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.action === "processPage") {
+  if (sender.id === chrome.runtime.id && request.action === "processPage") {
     console.debug(
       "NetAcad Scraper (content.js): Received processPage message from popup.",
     );

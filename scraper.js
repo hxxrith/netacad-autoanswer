@@ -7,8 +7,7 @@ async function scrapeData(currentAttempt = 1) {
     `NetAcad Scraper (scraper.js): scrapeData attempt #${currentAttempt} of ${MAX_SCRAPE_ATTEMPTS}`
   );
 
-  const storedData = await chrome.storage.sync.get(["geminiApiKey"]);
-  const apiKey = storedData.geminiApiKey;
+  const keyConfigured = await hasProviderKey();
 
   let mcqViewElements = [];
   let earlyExitReason = "";
@@ -70,10 +69,10 @@ async function scrapeData(currentAttempt = 1) {
     `NetAcad Scraper (scraper.js): Found ${mcqViewElements.length} mcq-view element(s). Attempting to process...`
   );
 
-  if (!apiKey) {
+  if (!keyConfigured) {
     console.warn("NetAcad Scraper (scraper.js): Gemini API Key not found. Displaying message in UI.");
     for (const [index, mcqViewElement] of mcqViewElements.entries()) {
-      // The third argument to processSingleQuestion is apiKey, the fourth is preFetchedAiAnswer
+      // The third argument to processSingleQuestion is keyConfigured, the fourth is preFetchedAiAnswer
       await processSingleQuestion(mcqViewElement, index, null, "Error: Gemini API Key not set in popup.");
     }
     return true; // Processed (by showing error)
@@ -86,7 +85,7 @@ async function scrapeData(currentAttempt = 1) {
     if (isMatching) {
       if (typeof extractMatchingQuestion !== "function") {
         console.error("NetAcad Scraper: extractMatchingQuestion missing!");
-        await processSingleQuestion(mcqViewElement, index, apiKey, "Error: Core UI function (matching extract) missing.");
+        await processSingleQuestion(mcqViewElement, index, keyConfigured, "Error: Core UI function (matching extract) missing.");
         continue;
       }
       const m = extractMatchingQuestion(mcqViewElement, index);
@@ -107,7 +106,7 @@ async function scrapeData(currentAttempt = 1) {
         });
       } else {
         console.warn(`NetAcad Scraper: Failed to extract matching Q ${index + 1}.`);
-        await processSingleQuestion(mcqViewElement, index, apiKey, m.questionText);
+        await processSingleQuestion(mcqViewElement, index, keyConfigured, m.questionText);
       }
       continue;
     }
@@ -117,7 +116,7 @@ async function scrapeData(currentAttempt = 1) {
     if (typeof extractQuestionAndAnswers !== 'function') {
         console.error("NetAcad Scraper (scraper.js): extractQuestionAndAnswers function is not available!");
         // Fallback: process each question individually with an error message, or just skip UI update
-        await processSingleQuestion(mcqViewElement, index, apiKey, "Error: Core UI function (extract) missing.");
+        await processSingleQuestion(mcqViewElement, index, keyConfigured, "Error: Core UI function (extract) missing.");
         continue;
     }
     const extractionResult = extractQuestionAndAnswers(mcqViewElement, index);
@@ -135,7 +134,7 @@ async function scrapeData(currentAttempt = 1) {
       // If extraction fails for a question, still call processSingleQuestion to render its UI with the error.
       // The error from extractionResult.questionText or lack of answers will be handled by processSingleQuestion.
       console.warn(`NetAcad Scraper (scraper.js): Failed to extract valid Q&A for question ${index + 1}. Will let processSingleQuestion handle UI error.`);
-      await processSingleQuestion(mcqViewElement, index, apiKey, extractionResult.questionText); // Pass the extraction error
+      await processSingleQuestion(mcqViewElement, index, keyConfigured, extractionResult.questionText); // Pass the extraction error
     }
   }
 
@@ -148,10 +147,10 @@ async function scrapeData(currentAttempt = 1) {
     for (const questionData of allQuestionsData) {
         // Pass a specific message to indicate batch processing is starting
         // processSingleQuestion will need to handle this initial state message.
-        await processSingleQuestion(questionData.mcqViewElement, questionData.originalIndex, apiKey, "BATCH_PROCESSING_STARTED");
+        await processSingleQuestion(questionData.mcqViewElement, questionData.originalIndex, keyConfigured, "BATCH_PROCESSING_STARTED");
     }
 
-    const batchApiResponse = await getAiAnswersForBatch(questionsForBatchApi, apiKey);
+    const batchApiResponse = await getAiAnswersForBatch(questionsForBatchApi);
     let batchedAnswers = [];
     let batchError = null;
 
@@ -175,7 +174,7 @@ async function scrapeData(currentAttempt = 1) {
       // For simplicity, re-calling processSingleQuestion with the fetched answer.
       // It will re-extract, but then display the provided answer.
       // A more optimized way would be to have a separate UI update function.
-      await processSingleQuestion(questionData.mcqViewElement, questionData.originalIndex, apiKey, finalAnswerToShow);
+      await processSingleQuestion(questionData.mcqViewElement, questionData.originalIndex, keyConfigured, finalAnswerToShow);
     }
   } else {
     console.debug("NetAcad Scraper (scraper.js): No valid questions extracted to send for batch processing.");

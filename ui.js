@@ -532,10 +532,10 @@ function getFriendlyGeminiErrorMessage(errorString) {
   return null;
 }
 
-async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDisplay, index) {
+async function handleRefreshAction(questionText, answerTexts, keyConfigured, aiAnswerDisplay, index) {
   if (!aiAnswerDisplay) return;
 
-  if (!apiKey) {
+  if (!keyConfigured) {
     aiAnswerDisplay.textContent =
       "API Key not set. Please set it in the extension popup.";
     console.warn(`NetAcad UI: refreshAction for Q${index + 1}: API Key not available.`);
@@ -569,7 +569,7 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
       index + 1
     }: Asking Gemini AI for question: "${questionText.substring(0, 50)}..."`
   );
-  const rawAiResponse = await getAiAnswer(questionText, answerTexts, apiKey);
+  const rawAiResponse = await getAiAnswer(questionText, answerTexts);
 
   console.debug(
     `NetAcad UI: AI Answer (single refresh) received for Q${index + 1}: '${rawAiResponse}' (Full text)`
@@ -610,7 +610,7 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
   }
 }
 
-async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAiAnswer = null) {
+async function processSingleQuestion(mcqViewElement, index, keyConfigured, preFetchedAiAnswer = null) {
   const uiContainerId = `netacad-ai-q-${index}`;
 
   // Always attempt to remove old UI from mcqViewElement's shadowRoot first
@@ -664,7 +664,7 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
 
   // --- 5. Refresh Action and Initial Fetch/Status ---
   refreshButton.addEventListener("click", () => 
-    handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDisplay, index)
+    handleRefreshAction(questionText, answerTexts, keyConfigured, aiAnswerDisplay, index)
   );
 
   // Handle AI answer display (pre-fetched or initial call)
@@ -702,11 +702,11 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
       questionText !== "Question text not found" &&
       !questionText.startsWith("Error:") &&
       answerTexts.length > 0 &&
-      apiKey // Only try if API key is present
+      keyConfigured // Only try if API key is present
     ) {
       console.debug(`NetAcad UI: Q${index + 1} making individual call to AI (no pre-fetched answer).`);
-      await handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDisplay, index);
-    } else if (!apiKey && questionText !== "Question text not found" && !questionText.startsWith("Error:") && answerTexts.length > 0) {
+      await handleRefreshAction(questionText, answerTexts, keyConfigured, aiAnswerDisplay, index);
+    } else if (!keyConfigured && questionText !== "Question text not found" && !questionText.startsWith("Error:") && answerTexts.length > 0) {
       aiAnswerDisplay.textContent = "Error: Gemini API Key not set in popup.";
       console.warn(`NetAcad UI: Q${index + 1} cannot fetch AI answer - API key missing.`);
     } else {

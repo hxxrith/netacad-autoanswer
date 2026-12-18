@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NetAcad Scraper",
-  "version": "1.0",
+  "version": "1.0.1",
   "description": "Scrapes questions and answers from NetAcad and uses AI to suggest answers.",
   "permissions": [
     "activeTab",
@@ -11,7 +11,7 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*.netacad.com/*"
+        "https://*.netacad.com/*"
       ],
       "js": [
         "api.js",
@@ -42,5 +42,10 @@
   },
   "icons": {
     "48": "images/icon-48x48.png"
-  }
+  },
+  "minimum_chrome_version": "102",
+  "host_permissions": [
+    "https://generativelanguage.googleapis.com/*",
+    "https://*.netacad.com/*"
+  ]
 }

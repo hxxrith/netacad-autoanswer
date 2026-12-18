@@ -78,3 +78,6 @@ Pull requests and suggestions are welcome! Please open an issue or PR for bug fi
 
 ## License
 MIT License. See [LICENSE](LICENSE) for details. 
+
+### API key privacy
+Gemini requests run in the extension service worker. The key is stored locally on this browser profile, not in Chrome Sync and not in the NetAcad content script. On update, the extension retains a key already saved locally; otherwise it copies the legacy key locally before removing its synced entry. Rotate keys previously synced if you do not trust all devices on that Chrome profile. Refresh open NetAcad tabs after updating.
